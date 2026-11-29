@@ -906,8 +906,18 @@ def test_ctrl_c_in_console_interrupts_and_kills_script(tmp_path):
 
 
 def test_version_option_prints_version(tmp_path):
-    result = run_cmdspecs('-V', cwd=tmp_path)
-    assert_output(result, 'cmdspecs %s\n' % cmdspecs.version_string())
+    # The version, the license and the environment, and -V is the same
+    # as --version.
+    result = run_cmdspecs('--version', cwd=tmp_path)
+    assert result.returncode == EXIT_OK
+    assert result.stderr == ''
+    head = 'cmdspecs %s\n\n%s\n\nEnvironment:\n' % (
+        cmdspecs.version_string(), cmdspecs.LICENSE_NOTICE)
+    assert result.stdout.startswith(head)
+    labels = [line.split(':')[0].strip()
+              for line in result.stdout[len(head):].splitlines()]
+    assert labels == [label for label, _ in cmdspecs.environment_info()]
+    assert run_cmdspecs('-V', cwd=tmp_path).stdout == result.stdout
 
 
 def test_help_option_prints_usage(tmp_path):

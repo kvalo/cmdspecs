@@ -12,6 +12,7 @@ import difflib
 import errno
 import functools
 import hashlib
+import locale
 import os
 import platform
 import shutil
@@ -42,6 +43,75 @@ def version_string():
     except OSError:
         digest = 'nohash'
     return '%s.%s' % (VERSION, digest)
+
+
+def sh_info():
+    '''Return the path of the sh in PATH, with the home dir as ~.
+
+    The path tells if the sh is from Git for Windows or MSYS2, but it
+    may be under the home dir, which has the user name.
+
+    '''
+
+    sh = shutil.which('sh')
+    if not sh:
+        return 'not found'
+    home = os.path.expanduser('~')
+    if os.path.normcase(sh).startswith(os.path.normcase(home + os.sep)):
+        sh = '~' + sh[len(home):]
+    return sh
+
+
+def environment_info():
+    '''Return (label, value) pairs of the system for a bug report.
+
+    Nothing personal: no user name, host name, directory or environment
+    variable.
+
+    '''
+
+    info = [
+        ('cmdspecs', version_string()),
+        ('Python', '%s (%s)' % (platform.python_version(),
+                                platform.python_implementation())),
+        ('System', '%s %s %s' % (platform.system(), platform.release(),
+                                 platform.machine())),
+        ('Locale', locale.getpreferredencoding(False)),
+    ]
+    # Only Windows runs the scripts with the sh in PATH.
+    if sys.platform == 'win32':
+        info.append(('sh', sh_info()))
+    return info
+
+
+# Printed by --version after the version, as the GNU Coding Standards
+# ask. The copyrights are the same as in the SPDX header above.
+LICENSE_NOTICE = '''\
+Copyright (C) 2011 Lars Wirzenius
+Copyright (C) 2025-2026 Kalle Valo
+
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.'''
+
+
+class VersionAction(argparse.Action):
+    '''Print the version, the license and the environment and exit.'''
+
+    def __init__(self, option_strings, dest=argparse.SUPPRESS,
+                 default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings, dest=dest, default=default,
+                         nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print('%s %s' % (parser.prog, version_string()))
+        print()
+        print(LICENSE_NOTICE)
+        print()
+        print('Environment:')
+        for label, value in environment_info():
+            print('  %-10s%s' % (label + ':', value))
+        parser.exit(EXIT_OK)
 
 
 # The exit statuses follow those of pytest where that makes sense.
@@ -678,8 +748,9 @@ class CommandTester:
                             default='auto',
                             help='color the output; auto (the default) '
                                  'colors only on a terminal')
-        parser.add_argument('-V', '--version', action='version',
-                            version='%(prog)s ' + version_string())
+        parser.add_argument('-V', '--version', action=VersionAction,
+                            help='show the version, the license and the '
+                                 'system for bug reports and exit')
         parser.add_argument('dirnames', nargs='+',
                             help='directories containing the test cases')
         return parser

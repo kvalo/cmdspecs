@@ -1049,6 +1049,48 @@ def test_version_string_unreadable_script(monkeypatch, tmp_path):
     assert cmdspecs.version_string() == '1.2+git.nohash'
 
 
+def test_environment_info():
+    # The system for a bug report, with nothing personal.
+    info = dict(cmdspecs.environment_info())
+    assert list(info)[:4] == ['cmdspecs', 'Python', 'System', 'Locale']
+    assert info['cmdspecs'] == cmdspecs.version_string()
+    assert info['Python'].startswith('%d.%d.%d ' % sys.version_info[:3])
+    assert ('sh' in info) == (sys.platform == 'win32')
+    for value in info.values():
+        assert os.path.expanduser('~') not in value
+
+
+def test_environment_info_sh_on_windows(monkeypatch):
+    # Only Windows runs the scripts with the sh in PATH, so only there
+    # its path is shown.
+    monkeypatch.setattr(cmdspecs.sys, 'platform', 'win32')
+    monkeypatch.setattr(cmdspecs, 'sh_info', lambda: '/bin/sh')
+    assert cmdspecs.environment_info()[-1] == ('sh', '/bin/sh')
+
+
+def test_sh_info_not_found(monkeypatch):
+    monkeypatch.setattr(cmdspecs.shutil, 'which', lambda name: None)
+    assert cmdspecs.sh_info() == 'not found'
+
+
+def test_sh_info_outside_home(monkeypatch, tmp_path):
+    sh = str(tmp_path / 'sh')
+    monkeypatch.setattr(cmdspecs.shutil, 'which', lambda name: sh)
+    monkeypatch.setattr(cmdspecs.os.path, 'expanduser',
+                        lambda path: str(tmp_path / 'home'))
+    assert cmdspecs.sh_info() == sh
+
+
+def test_sh_info_hides_home(monkeypatch, tmp_path):
+    # The home dir has the user name, so it is shown as ~.
+    home = str(tmp_path / 'home')
+    sh = os.path.join(home, 'Git', 'usr', 'bin', 'sh.exe')
+    monkeypatch.setattr(cmdspecs.shutil, 'which', lambda name: sh)
+    monkeypatch.setattr(cmdspecs.os.path, 'expanduser', lambda path: home)
+    assert cmdspecs.sh_info() == os.path.join('~', 'Git', 'usr', 'bin',
+                                              'sh.exe')
+
+
 def test_version_matches_changelog():
     # CHANGELOG.md has a heading for the current version, or for
     # Unreleased if the version is a git build.

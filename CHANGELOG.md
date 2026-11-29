@@ -16,6 +16,12 @@ cmdspecs was forked.
 
 ## [Unreleased]
 
+### Changed
+
+- `cmdspecs --version` (`-V`) also prints the copyright and the
+  license, and the versions of Python and the system, the encoding of
+  the locale and on Windows the `sh`, for bug reports.
+
 ### Fixed
 
 - An interrupt such as Ctrl-C right when a script started left the

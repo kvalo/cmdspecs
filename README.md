@@ -221,6 +221,16 @@ tests which run the new code on at least one of these systems.
 The project lives at <https://github.com/kvalo/cmdspecs>. Report
 bugs and send patches there.
 
+### Reporting a bug
+
+Please report bugs on the [Issues page][issues] of the project in
+GitHub and attach the output of `cmdspecs --version`. After the
+version and the license it has the versions of Python and the system,
+the encoding of the locale and, on Windows, the `sh` which runs the
+scripts, and nothing about you or your tests.
+
+[issues]: https://github.com/kvalo/cmdspecs/issues
+
 ## License
 
 Copyright 2011-2017 Lars Wirzenius

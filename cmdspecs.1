@@ -369,11 +369,19 @@ colors the output only when it goes to a terminal and the
 environment variable is unset or empty.
 .TP
 .BR \-V ", " \-\-version
-Show the version number and exit.
+Show the version number, the copyright and the license, and the
+environment, and exit.
 For a git build, the version ends with a short hash of the script,
 for example
 .BR 0.33+git.3f9a1c2d ,
 so that bug reports can name the exact build.
+The environment has the versions of cmdspecs, Python and the
+system, and the encoding of the locale, and on Windows the
+.B sh
+which runs the scripts, with the home directory shown as
+.BR ~ .
+It has nothing about the user, the host or the tests, so it can be
+attached to a bug report as it is.
 .TP
 .BR \-h ", " \-\-help
 Show a help message and exit.
@@ -587,7 +595,9 @@ correct, and then rename the file.
 Report bugs and send patches at
 .UR https://github.com/kvalo/cmdspecs/issues
 the project issue tracker
-.UE .
+.UE ,
+and include the output of
+.BR "cmdspecs \-\-version" .
 The project home page is
 .UR https://github.com/kvalo/cmdspecs
 .UE .
