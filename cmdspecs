@@ -250,6 +250,8 @@ class TestCase:
     def __init__(self, name, path_prefix):
         self.name = name
         self.path_prefix = path_prefix
+        # Why a script skipped the test, or None if none did.
+        self.skip_reason = None
 
 
 class TestDir:
@@ -308,6 +310,17 @@ class TestFailure(Exception):
     def __init__(self, test, msg):
         self.test = test
         self.msg = msg
+
+    def __str__(self):
+        return self.msg
+
+
+class TestSkipped(Exception):
+    '''A script skipped the test by writing to CMDSPECS_SKIP.'''
+
+    def __init__(self, script_name, reason):
+        self.msg = '%s: %s' % (script_name, reason) if reason else \
+            script_name
 
     def __str__(self):
         return self.msg
@@ -565,8 +578,9 @@ class Reporter:
 
     '''Report test progress and results like pytest does.
 
-    Without verbose, show a dot (or F) per test on a line per test
-    directory. With verbose, show each test on a line of its own.
+    Without verbose, show a dot (or F for failed, s for skipped) per
+    test on a line per test directory. With verbose, show each test on
+    a line of its own.
 
     '''
 
@@ -644,28 +658,34 @@ class Reporter:
             self.write(dirname + ' ')
 
     def test_finished(self, test, failures):
+        '''Show the result of a test.
+
+        A failure wins over a skip_reason of the test.
+
+        '''
         if not self.verbose and \
                 self.line_len + 1 + len(' [100%]') >= self.width:
             self.end_line()
         self.done += 1
         if failures:
             self.failed += 1
-        if self.verbose:
-            if failures:
-                self.write('FAILED', RED)
-            else:
-                self.write('PASSED', GREEN)
-            self.end_line()
-        elif failures:
-            self.write('F', RED)
+            word, char, color = 'FAILED', 'F', RED
+        elif test.skip_reason is not None:
+            word, char, color = 'SKIPPED', 's', YELLOW
         else:
-            self.write('.', GREEN)
+            word, char, color = 'PASSED', '.', GREEN
+        if self.verbose:
+            self.write(word, color)
+            self.end_line()
+        else:
+            self.write(char, color)
 
-    def finish(self, failed, passed, elapsed, errors=0):
-        '''Show failures and the summary.
+    def finish(self, failed, passed, elapsed, errors=0, skipped=()):
+        '''Show failures, skips and the summary.
 
-        failed is a list of (test, failures) pairs, and errors is the
-        number of problems which are not tied to a test.
+        failed is a list of (test, failures) pairs, errors is the
+        number of problems which are not tied to a test, and skipped is
+        a list of the skipped tests.
 
         '''
 
@@ -678,17 +698,23 @@ class Reporter:
                 for failure in failures:
                     msg = str(failure)
                     self.write(msg if msg.endswith('\n') else msg + '\n')
+        if failed or skipped:
             self.sep('=', 'short test summary info', CYAN)
-            for test, failures in failed:
-                self.write('FAILED', RED)
-                self.write(' %s - %s\n' %
-                           (test.name, str(failures[0]).splitlines()[0]))
+        for test, failures in failed:
+            self.write('FAILED', RED)
+            self.write(' %s - %s\n' %
+                       (test.name, str(failures[0]).splitlines()[0]))
+        for test in skipped:
+            self.write('SKIPPED', YELLOW)
+            self.write(' %s - %s\n' % (test.name, test.skip_reason))
 
         counts = []
         if failed:
             counts.append('%d failed' % len(failed))
         if passed:
             counts.append('%d passed' % passed)
+        if skipped:
+            counts.append('%d skipped' % len(skipped))
         if errors:
             counts.append('%d error%s' % (errors, 's' if errors > 1 else ''))
         if failed or errors:
@@ -810,7 +836,7 @@ class CommandTester:
                 settings.append(('timeout', '%g seconds' % args.timeout))
             self.reporter.start(tests, settings)
 
-            failed = self.run_tests(testdirs)
+            failed, skipped = self.run_tests(testdirs)
             run_failed = bool(failed) or len(self.errors) > empty_dirs
             keep_tempdir = run_failed and args.keep
         except BaseException:
@@ -826,8 +852,9 @@ class CommandTester:
 
         elapsed = time.monotonic() - suite_started
 
-        self.reporter.finish(failed, self.reporter.done - len(failed),
-                             elapsed, len(self.errors))
+        self.reporter.finish(
+            failed, self.reporter.done - len(failed) - len(skipped),
+            elapsed, len(self.errors), skipped)
 
         if keep_tempdir:
             write_flushed(self.output, 'Test work area: %s\n' % self.tempdir)
@@ -844,35 +871,52 @@ class CommandTester:
             sys.exit(EXIT_NO_TESTS)
 
     def run_tests(self, testdirs):
-        '''Run the tests and return a list of (test, failures) pairs.'''
+        '''Run the tests and return the failed and the skipped ones.
+
+        The failed tests are a list of (test, failures) pairs, and the
+        skipped ones a list of tests.
+
+        '''
         failed = []
+        skipped = []
         for td in testdirs:
             if not td.tests:
                 continue
             try:
-                self.run_script(td.setup_once)
+                self.run_script(td.setup_once, can_skip=True)
             except ScriptError as e:
                 # The tests can't be trusted without their setup, so
                 # stop here.
                 self.errors.append(e)
                 break
+            except TestSkipped as e:
+                # Like a failure, without teardown_once, as setup_once
+                # did not finish.
+                for test in td.tests:
+                    test.skip_reason = str(e)
+                    self.reporter.test_started(test)
+                    self.reporter.test_finished(test, [])
+                    skipped.append(test)
+                continue
             for test in td.tests:
                 started = time.monotonic()
                 self.reporter.test_started(test)
                 failures = []
-                if self.run_hook(td.setup, test, failures):
+                if self.run_hook(td.setup, test, failures, can_skip=True):
                     failures += self.run_test(test)
                     self.run_hook(td.teardown, test, failures)
                 self.reporter.test_finished(test, failures)
                 if failures:
                     failed.append((test, failures))
+                elif test.skip_reason is not None:
+                    skipped.append(test)
                 self.test_timings[test.path_prefix] = \
                     time.monotonic() - started
             try:
                 self.run_script(td.teardown_once)
             except ScriptError as e:
                 self.errors.append(e)
-        return failed
+        return failed, skipped
 
     def setup_reporter(self, args):
         if args.color == 'auto':
@@ -940,6 +984,25 @@ class CommandTester:
         '''Return the file for the pid of a script on Windows.'''
         return os.path.join(self.tempdir, 'pid')
 
+    @property
+    def skip_file(self):
+        '''Return the file to which a script writes why it skips.'''
+        return os.path.join(self.tempdir, 'skip')
+
+    def read_skip_file(self):
+        '''Return the reason in the skip file, or None if there is none.
+
+        The reason is the first line of the file. It is read as bytes,
+        as the encoding of the locale need not be UTF-8.
+
+        '''
+        try:
+            with open(self.skip_file, 'rb') as f:
+                line = f.readline()
+        except FileNotFoundError:
+            return None
+        return line.decode('utf-8', 'backslashreplace').strip()
+
     def script_command(self, script_name):
         '''Return the command which runs a script.
 
@@ -977,6 +1040,9 @@ class CommandTester:
                 pid_file=self.pid_file)
         else:
             group_class = ProcessGroup
+        # A script which wrote the skip file and then timed out must not
+        # skip the next one.
+        remove(self.skip_file)
         # An interrupt while the script starts would leave it running
         # with what it starts, as there is no group to kill yet. Hold
         # it until the try below, which kills the group.
@@ -1029,11 +1095,13 @@ class CommandTester:
             group.kill()
         group.proc.wait()
 
-    def run_script(self, script_name, test=None):
+    def run_script(self, script_name, test=None, can_skip=False):
         '''Run a setup or teardown script, if there is one.
 
         test is None for the scripts which are not run for any one
-        test.
+        test. If can_skip, raise TestSkipped if the script wrote the
+        skip file. Otherwise that is a failure of the script, as a
+        teardown script runs after the test has run.
 
         '''
         if not script_name:
@@ -1053,7 +1121,12 @@ class CommandTester:
                     script_name, test, stdin=subprocess.DEVNULL,
                     stdout=output,
                     stderr=subprocess.STDOUT if output else None)
-                if returncode:
+                reason = self.read_skip_file()
+                if reason is not None:
+                    if can_skip:
+                        raise TestSkipped(script_name, reason)
+                    msg = 'only a setup script or the test script can skip'
+                elif returncode:
                     msg = 'exited with %s' % describe_exit(returncode)
             except ScriptTimeout:
                 msg = 'timed out after %g seconds' % self.timeout
@@ -1069,16 +1142,21 @@ class CommandTester:
         self.timings.setdefault(key, []).append(
             (time.monotonic() - started, script_name))
 
-    def run_hook(self, script_name, test, failures):
+    def run_hook(self, script_name, test, failures, can_skip=False):
         '''Run a setup or teardown script of a test.
 
-        If the script fails, add that to failures and return False.
+        If the script fails, add that to failures and return False. If
+        it skips the test, which only a setup script can, set the
+        skip_reason of the test and return False.
 
         '''
         try:
-            self.run_script(script_name, test)
+            self.run_script(script_name, test, can_skip)
         except ScriptError as e:
             failures.append(TestFailure(test, str(e)))
+            return False
+        except TestSkipped as e:
+            test.skip_reason = str(e)
             return False
         return True
 
@@ -1087,6 +1165,7 @@ class CommandTester:
         env['SRCDIR'] = os.getcwd()
         env['DATADIR'] = self.datadir
         env['TESTNAME'] = test.name if test else ''
+        env['CMDSPECS_SKIP'] = self.skip_file
         return env
 
     def run_test(self, test):
@@ -1100,7 +1179,7 @@ class CommandTester:
             return [TestFailure(test, 'invalid %s: %s' % (test.exit, e))]
 
         failures = []
-        if not self.run_hook(test.setup, test, failures):
+        if not self.run_hook(test.setup, test, failures, can_skip=True):
             return failures
 
         stdout_name = test.path_prefix + '.stdout-actual'
@@ -1110,11 +1189,21 @@ class CommandTester:
             exit_code = self.run_command(test, stdout_name, stderr_name)
         except OSError as e:
             run_error = e
+        except TestSkipped as e:
+            test.skip_reason = str(e)
 
         # Run the teardown even if the test failed, but report its
         # failure last as it's the least interesting one.
         teardown_failures = []
         self.run_hook(test.teardown, test, teardown_failures)
+
+        if test.skip_reason is not None:
+            # Nothing to compare, and the files of an earlier run would
+            # be misleading.
+            for what in ('stdout', 'stderr'):
+                remove('%s.%s-actual' % (test.path_prefix, what))
+                remove('%s.%s-diff' % (test.path_prefix, what))
+            return teardown_failures
 
         if run_error:
             # Comparing output and exit code is pointless when the
@@ -1154,7 +1243,8 @@ class CommandTester:
     def run_command(self, test, stdout_name, stderr_name):
         '''Run the script of a test and return its exit code.
 
-        Return None if the script timed out.
+        Return None if the script timed out, and raise TestSkipped if
+        it wrote the skip file.
 
         '''
         with contextlib.ExitStack() as stack:
@@ -1165,11 +1255,15 @@ class CommandTester:
             else:
                 stdin = subprocess.DEVNULL
             try:
-                return self.run_process(test.script, test, stdin=stdin,
-                                        stdout=stdout, stderr=stderr,
-                                        kill_leftovers=True)
+                exit_code = self.run_process(test.script, test, stdin=stdin,
+                                             stdout=stdout, stderr=stderr,
+                                             kill_leftovers=True)
             except ScriptTimeout:
                 return None
+        reason = self.read_skip_file()
+        if reason is not None:
+            raise TestSkipped(test.script, reason)
+        return exit_code
 
     def diff(self, expected_name, actual_name, diff_name):
         '''Write a diff of two files to a file and return it.

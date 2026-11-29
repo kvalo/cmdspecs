@@ -16,6 +16,15 @@ cmdspecs was forked.
 
 ## [Unreleased]
 
+### Added
+
+- A test can now be skipped, for example when the system lacks a tool
+  or a device which it needs: a setup script or the test script
+  writes the reason to the file named by `$CMDSPECS_SKIP`. A skipped
+  test is shown as `s` (`SKIPPED` with `-v`), counted in the summary
+  and listed with its reason in the short test summary, and it does
+  not fail the run.
+
 ### Changed
 
 - `cmdspecs --version` (`-V`) also prints the copyright and the

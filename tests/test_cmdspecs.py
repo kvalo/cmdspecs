@@ -136,15 +136,23 @@ def make_script(tmp_path, name, body):
     write_script(tmp_path / (name + '.script'), '#!/bin/sh\n' + body)
 
 
-def run_single_test(tmp_path, capture=True):
+def run_test_case(tmp_path, capture=True, timeout=None):
+    # Run the one test in tmp_path, and return it and its failures as
+    # text.
     tester = cmdspecs.CommandTester()
     tester.datadir = str(tmp_path)
     tester.tempdir = str(tmp_path)
     tester.capture = capture
+    tester.timeout = timeout
     tester.timings = {}
     td = cmdspecs.TestDir()
     td.scan(str(tmp_path))
-    return [str(e) for e in tester.run_test(td.tests[0])]
+    test = td.tests[0]
+    return test, [str(e) for e in tester.run_test(test)]
+
+
+def run_single_test(tmp_path, capture=True):
+    return run_test_case(tmp_path, capture)[1]
 
 
 def test_run_test_reports_actual_exit_code(tmp_path):
@@ -447,6 +455,97 @@ def test_run_test_reports_stdin_which_cannot_be_opened(tmp_path):
         tmp_path / 'foo.script', tmp_path / 'foo.stdin'))
     assert sorted(x.name for x in tmp_path.iterdir()) == \
         ['foo.script', 'foo.stdin']
+
+
+def test_test_skipped_names_script_and_reason():
+    # The reason is shown after the script which skipped, or the script
+    # alone if it gave no reason.
+    assert str(cmdspecs.TestSkipped('d/foo.setup', 'no kvm')) == \
+        'd/foo.setup: no kvm'
+    assert str(cmdspecs.TestSkipped('d/foo.setup', '')) == 'd/foo.setup'
+
+
+@pytest.mark.parametrize('content, reason', [
+    (None, None), (b'', ''), (b'no kvm\nmore\n', 'no kvm'),
+    (b' no kvm \r\n', 'no kvm'), (b'\xff\n', '\\xff')])
+def test_read_skip_file(tmp_path, content, reason):
+    # The reason is the first line of the skip file, without the
+    # whitespace around it, or None if no script wrote the file.
+    tester = cmdspecs.CommandTester()
+    tester.tempdir = str(tmp_path)
+    if content is not None:
+        Path(tester.skip_file).write_bytes(content)
+    assert tester.read_skip_file() == reason
+
+
+def test_run_test_skipped_by_script_compares_nothing(tmp_path):
+    # A script which skips the test may have any output and exit code,
+    # and it leaves no output files, also not those of an earlier run.
+    make_script(tmp_path, 'foo', 'echo out\necho err >&2\n'
+                'echo no kvm >"$CMDSPECS_SKIP"\nexit 3\n')
+    for name in ('foo.stdout-diff', 'foo.stderr-diff'):
+        (tmp_path / name).write_text('stale\n')
+    test, errors = run_test_case(tmp_path)
+    assert errors == []
+    assert test.skip_reason == '%s: no kvm' % (tmp_path / 'foo.script')
+    assert not list(tmp_path.glob('foo.*-*'))
+
+
+def test_run_test_skipped_by_setup_runs_no_more_scripts(tmp_path):
+    # When foo.setup skips, whatever its exit code, neither the script
+    # nor foo.teardown is run.
+    make_script(tmp_path, 'foo', 'touch "$DATADIR/script-ran"\n')
+    setup = tmp_path / 'foo.setup'
+    write_script(setup, '#!/bin/sh\necho no kvm >"$CMDSPECS_SKIP"\nexit 1\n')
+    write_script(tmp_path / 'foo.teardown',
+                 '#!/bin/sh\ntouch "$DATADIR/teardown-ran"\n')
+    test, errors = run_test_case(tmp_path)
+    assert errors == []
+    assert test.skip_reason == '%s: no kvm' % setup
+    assert not (tmp_path / 'script-ran').exists()
+    assert not (tmp_path / 'teardown-ran').exists()
+
+
+def test_run_test_skip_in_teardown_fails(tmp_path):
+    # A teardown runs after the test has run, so it can't skip it.
+    make_script(tmp_path, 'foo', '')
+    teardown = tmp_path / 'foo.teardown'
+    write_script(teardown, '#!/bin/sh\necho no kvm >"$CMDSPECS_SKIP"\n')
+    test, errors = run_test_case(tmp_path)
+    assert errors == [
+        '%s: only a setup script or the test script can skip' % teardown]
+    assert test.skip_reason is None
+
+
+def test_run_test_failing_teardown_is_reported_after_skip(tmp_path):
+    # The teardown still runs when the script skips, and its failure is
+    # reported, which makes the test fail rather than skip.
+    make_script(tmp_path, 'foo', 'echo no kvm >"$CMDSPECS_SKIP"\n')
+    teardown = tmp_path / 'foo.teardown'
+    write_script(teardown, '#!/bin/sh\nexit 4\n')
+    test, errors = run_test_case(tmp_path)
+    assert errors == ['%s: exited with 4' % teardown]
+    assert test.skip_reason is not None
+
+
+def test_run_test_ignores_stale_skip_file(tmp_path):
+    # A skip file which an earlier script left behind, for example one
+    # which timed out, does not skip the test.
+    make_script(tmp_path, 'foo', '')
+    (tmp_path / 'skip').write_text('stale\n')
+    test, errors = run_test_case(tmp_path)
+    assert (errors, test.skip_reason) == ([], None)
+
+
+def test_run_test_script_which_skips_and_times_out_fails(tmp_path):
+    # A timeout is a failure even if the script wrote the skip file.
+    # The sleep is in the background, as the sh of OpenBSD reports a
+    # killed foreground job on stderr.
+    make_script(tmp_path, 'foo', 'echo no kvm >"$CMDSPECS_SKIP"\n'
+                'sleep 60 &\nwait\n')
+    test, errors = run_test_case(tmp_path, timeout=0.5)
+    assert errors == ['timed out after 0.5 seconds']
+    assert test.skip_reason is None
 
 
 @pytest.mark.skipif(sys.platform == 'win32',
@@ -831,16 +930,23 @@ def make_reporter(names, **kwargs):
     return tests, output, reporter
 
 
-def run_reporter(tests, reporter, failing=(), errors=0):
+def run_reporter(tests, reporter, failing=(), errors=0, skipping=()):
+    # A test in both failing and skipping fails, as in run_tests().
     failed = []
+    skipped = []
     for test in tests:
         reporter.test_started(test)
         failures = []
+        if test.name in skipping:
+            test.skip_reason = 'd/%s.setup: no kvm' % test.name
         if test.name in failing:
             failures = [cmdspecs.TestFailure(test, 'stdout diff:\n+x\n')]
             failed.append((test, failures))
+        elif test.name in skipping:
+            skipped.append(test)
         reporter.test_finished(test, failures)
-    reporter.finish(failed, len(tests) - len(failed), 0.5, errors)
+    reporter.finish(failed, len(tests) - len(failed) - len(skipped), 0.5,
+                    errors, skipped)
 
 
 def test_reporter_start_shows_header():
@@ -920,6 +1026,79 @@ def test_reporter_verbose_shows_test_names():
         'd::a PASSED                      [ 50%]',
         'd::b FAILED                      [100%]',
     ]
+
+
+def test_reporter_shows_skips():
+    # A skipped test shows s, and the short summary lists it with its
+    # reason after the failed tests. The summary counts it.
+    tests, output, reporter = make_reporter(
+        [('a', 'd/a'), ('b', 'd/b'), ('c', 'd/c')])
+    run_reporter(tests, reporter, failing=['b'], skipping=['c'])
+    assert output.getvalue().splitlines() == [
+        'd .Fs                            [100%]',
+        '',
+        '============== FAILURES ===============',
+        '__________________ b __________________',
+        'stdout diff:',
+        '+x',
+        '======= short test summary info =======',
+        'FAILED b - stdout diff:',
+        'SKIPPED c - d/c.setup: no kvm',
+        '= 1 failed, 1 passed, 1 skipped in 0.50s =',
+    ]
+
+
+def test_reporter_shows_skips_without_failures():
+    # Skips alone get the short summary, but no FAILURES section.
+    tests, output, reporter = make_reporter([('a', 'd/a'), ('b', 'd/b')])
+    run_reporter(tests, reporter, skipping=['a', 'b'])
+    assert output.getvalue().splitlines() == [
+        'd ss                             [100%]',
+        '======= short test summary info =======',
+        'SKIPPED a - d/a.setup: no kvm',
+        'SKIPPED b - d/b.setup: no kvm',
+        '========= 2 skipped in 0.50s ==========',
+    ]
+
+
+def test_reporter_failure_wins_over_skip():
+    # A test which a script skipped but which then failed, for example
+    # in its teardown, is shown as failed only.
+    tests, output, reporter = make_reporter([('a', 'd/a')], verbose=True)
+    run_reporter(tests, reporter, failing=['a'], skipping=['a'])
+    lines = output.getvalue().splitlines()
+    assert lines[0] == 'd::a FAILED                      [100%]'
+    assert 'SKIPPED' not in output.getvalue()
+    assert lines[-1] == '========== 1 failed in 0.50s =========='
+
+
+def test_reporter_verbose_shows_skipped():
+    tests, output, reporter = make_reporter([('a', 'd/a'), ('b', 'd/b')],
+                                            verbose=True)
+    run_reporter(tests, reporter, skipping=['b'])
+    assert output.getvalue().splitlines()[:2] == [
+        'd::a PASSED                      [ 50%]',
+        'd::b SKIPPED                     [100%]',
+    ]
+
+
+def test_reporter_colors_skips():
+    # Skips are yellow: the s, the SKIPPED of the verbose line and of
+    # the short summary, and the summary when nothing passed or failed.
+    yellow, reset = '\x1b[33m', '\x1b[0m'
+    tests, output, reporter = make_reporter([('a', 'd/a')], color=True)
+    run_reporter(tests, reporter, skipping=['a'])
+    assert output.getvalue() == (
+        'd %ss%s                              \x1b[32m[100%%]%s\n'
+        '\x1b[36m======= short test summary info =======%s\n'
+        '%sSKIPPED%s a - d/a.setup: no kvm\n'
+        '\x1b[33;1m========= 1 skipped in 0.50s ==========%s\n' % (
+            yellow, reset, reset, reset, yellow, reset, reset))
+    tests, output, reporter = make_reporter([('a', 'd/a')], color=True,
+                                            verbose=True)
+    run_reporter(tests, reporter, skipping=['a'])
+    assert output.getvalue().splitlines()[0].startswith(
+        'd::a %sSKIPPED%s ' % (yellow, reset))
 
 
 def test_reporter_reports_no_tests():

@@ -145,6 +145,15 @@ def failures(*items):
     return out
 
 
+def skipped(*items):
+    # The short summary section for skipped (name, reason) tests, when
+    # no test failed.
+    out = '=== short test summary info ===\n'
+    for name, reason in items:
+        out += 'SKIPPED %s - %s\n' % (name, reason)
+    return out
+
+
 FAIL_DIFF = (
     '=== FAILURES ===\n'
     '___ fail ___\n'
@@ -182,6 +191,20 @@ def test_failing_spec_reports_diff(tmp_path):
         'fail', '1 test', 'fail F [100%]\n\n' + FAIL_DIFF,
         '1 failed in 0.00s'), returncode=EXIT_FAILED)
     assert (spec / 'fail.stdout-actual').exists()
+
+
+def test_skip_spec_reports_skipped_tests(tmp_path):
+    # A test which its script or its setup skips is shown as s and
+    # listed with its reason, and doesn't fail the run.
+    spec = copy_spec('skip', tmp_path)
+    result = run_cmdspecs('skip', cwd=tmp_path)
+    assert_output(result, session(
+        'skip', '3 tests', 'skip ss. [100%]\n' + skipped(
+            ('missing-tool', native('skip/missing-tool.script') +
+             ': cmdspecs-no-such-tool not found'),
+            ('no-device', native('skip/no-device.setup') + ': no device')),
+        '1 passed, 2 skipped in 0.00s'))
+    assert not list(spec.glob('*-actual'))
 
 
 def write_script(path, body):
@@ -1047,6 +1070,89 @@ def test_failing_setup_once_skips_later_dirs(tmp_path):
                   'cmdspecs: %s: exited with 1\n' % native('one/setup_once'),
                   EXIT_FAILED)
     assert not (tmp_path / 'two-teardown_once').exists()
+
+
+def test_verbose_shows_skipped_and_keep_ignores_it(tmp_path):
+    # -v shows SKIPPED. A run with only skipped tests exits with 0, and
+    # --keep doesn't keep the work area, as nothing failed.
+    write_script(tmp_path / 'foo.script', 'echo no kvm >"$CMDSPECS_SKIP"\n')
+    result = run_cmdspecs('-v', '-k', '.', cwd=tmp_path)
+    assert_output(result, session(
+        '.', '1 test', '.::foo SKIPPED [100%]\n' + skipped(
+            ('foo', native('./foo.script') + ': no kvm')),
+        '1 skipped in 0.00s', keep='yes'))
+
+
+def test_setup_once_skip_skips_tests_of_dir(tmp_path):
+    # When setup_once skips, all the tests of its dir are skipped and
+    # teardown_once is not run, but the other dirs are run.
+    for name in ['one', 'two']:
+        d = tmp_path / name
+        d.mkdir()
+        for script in ['foo.script', 'teardown_once']:
+            write_script(d / script, 'echo "%s/%s" >> "$SRCDIR/log"\n' %
+                         (name, script))
+    write_script(tmp_path / 'one' / 'bar.script', '')
+    write_script(tmp_path / 'one' / 'setup_once',
+                 'echo no kvm >"$CMDSPECS_SKIP"\n')
+    result = run_cmdspecs('one', 'two', cwd=tmp_path)
+    reason = native('one/setup_once') + ': no kvm'
+    assert_output(result, session(
+        'one, two', '3 tests',
+        'one ss [66%]\n'
+        'two . [100%]\n' + skipped(('bar', reason), ('foo', reason)),
+        '1 passed, 2 skipped in 0.00s'))
+    assert (tmp_path / 'log').read_text().splitlines() == [
+        'two/foo.script', 'two/teardown_once']
+
+
+def test_setup_skips_run_teardowns_like_failures(tmp_path):
+    # A skip in setup runs nothing more of the test. A skip in foo.setup
+    # runs teardown but not foo.script or foo.teardown.
+    write_script(tmp_path / 'setup',
+                 'echo "setup $TESTNAME" >> "$SRCDIR/log"\n'
+                 '[ "$TESTNAME" != a ] || echo no kvm >"$CMDSPECS_SKIP"\n')
+    write_script(tmp_path / 'teardown',
+                 'echo "teardown $TESTNAME" >> "$SRCDIR/log"\n')
+    for name in ['a', 'b']:
+        for suffix in ['script', 'teardown']:
+            write_script(tmp_path / ('%s.%s' % (name, suffix)),
+                         'echo "%s.%s" >> "$SRCDIR/log"\n' % (name, suffix))
+    write_script(tmp_path / 'b.setup',
+                 'echo b.setup >> "$SRCDIR/log"\n'
+                 'echo no disk >"$CMDSPECS_SKIP"\n')
+    result = run_cmdspecs('.', cwd=tmp_path)
+    assert_output(result, session(
+        '.', '2 tests', '. ss [100%]\n' + skipped(
+            ('a', native('./setup') + ': no kvm'),
+            ('b', native('./b.setup') + ': no disk')),
+        '2 skipped in 0.00s'))
+    assert (tmp_path / 'log').read_text().splitlines() == [
+        'setup a', 'setup b', 'b.setup', 'teardown b']
+
+
+@pytest.mark.parametrize('hook', ['foo.teardown', 'teardown'])
+def test_skip_in_teardown_fails_the_test(tmp_path, hook):
+    # A teardown runs after the test, so it can't skip it any more.
+    write_script(tmp_path / hook, 'echo no kvm >"$CMDSPECS_SKIP"\n')
+    write_script(tmp_path / 'foo.script', '')
+    result = run_cmdspecs('.', cwd=tmp_path)
+    assert_output(result, session(
+        '.', '1 test', '. F [100%]\n\n' + failures(
+            ('foo', native('./' + hook) +
+             ': only a setup script or the test script can skip\n')),
+        '1 failed in 0.00s'), returncode=EXIT_FAILED)
+
+
+def test_skip_in_teardown_once_is_an_error(tmp_path):
+    write_script(tmp_path / 'teardown_once',
+                 'echo no kvm >"$CMDSPECS_SKIP"\n')
+    write_script(tmp_path / 'foo.script', '')
+    result = run_cmdspecs('.', cwd=tmp_path)
+    assert_output(result, session(
+        '.', '1 test', '. . [100%]\n', '1 passed, 1 error in 0.00s'),
+        'cmdspecs: %s: only a setup script or the test script can skip\n'
+        % native('./teardown_once'), EXIT_FAILED)
 
 
 def test_closed_stdout_exits_with_failed_status(tmp_path):

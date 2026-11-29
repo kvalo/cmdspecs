@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Kalle Valo
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The script skips the test when the tool it needs is missing, so its
+# output and exit code are not compared.
+
+if ! command -v cmdspecs-no-such-tool >/dev/null; then
+    echo "cmdspecs-no-such-tool not found" >"$CMDSPECS_SKIP"
+    exit 0
+fi
+cmdspecs-no-such-tool

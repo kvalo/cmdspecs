@@ -153,6 +153,9 @@ and the standard error match
 .IP 3. 3
 Execute
 .IR teardown_once .
+.PP
+A script which fails or skips the test changes this order,
+as described below.
 .SS Failure handling
 A test fails if its output does not match, and also when one of its
 setup or teardown scripts fails.
@@ -212,6 +215,71 @@ are not run, but
 and
 .I teardown
 are.
+.SS Skipping tests
+A test which can't run on the system,
+for example because a tool or a device which it needs is missing,
+can be skipped instead of failed.
+A script skips the test by writing the reason to the file named by the
+.B CMDSPECS_SKIP
+environment variable:
+.PP
+.RS
+.nf
+#!/bin/sh
+if ! command \-v qemu\-img >/dev/null; then
+    echo "qemu\-img not found" >"$CMDSPECS_SKIP"
+    exit 0
+fi
+.fi
+.RE
+.PP
+The first line of the file is the reason,
+which the short test summary shows after the name of the script.
+The exit status of a script which skips is ignored,
+but one which times out or can't be run still fails.
+A skipped test is shown as
+.BR s ,
+or as
+.B SKIPPED
+with
+.BR \-v ,
+and it does not fail the run.
+In detail:
+.TP
+.I setup_once
+All the tests of the directory are skipped, and
+.I teardown_once
+is not run.
+The other directories are still run.
+.TP
+.I setup
+The test is skipped and none of its other scripts are run.
+.TP
+.I foo.setup
+The test is skipped.
+.I foo.script
+and
+.I foo.teardown
+are not run, but
+.I teardown
+is.
+.TP
+.I foo.script
+The test is skipped and its output and exit status are not compared.
+No
+.I \-actual
+or
+.I \-diff
+files are left for it.
+.I foo.teardown
+and
+.I teardown
+are run as usual.
+.PP
+The teardown scripts can't skip, as the test has run by then:
+one which writes the file fails like one which exits with an error.
+If a test is skipped but one of its teardown scripts fails,
+the test fails.
 .SS Windows
 On Windows,
 .B cmdspecs
@@ -253,9 +321,10 @@ in
 .I .gitattributes
 to have them checked out as they were committed.
 .PP
-.B DATADIR
-and
+.BR DATADIR ,
 .B SRCDIR
+and
+.B CMDSPECS_SKIP
 are Windows paths, which
 .B sh
 accepts, but
@@ -348,9 +417,11 @@ which can disturb the progress display.
 .TP
 .BR \-v ", " \-\-verbose
 Show the name and result of each test on a line of its own,
-instead of a dot for each passed test and
+instead of a dot for each passed test,
 .B F
-for each failed one.
+for each failed one and
+.B s
+for each skipped one.
 In this form the name is shown as
 .IR DIR :: foo .
 .TP
@@ -391,7 +462,7 @@ The exit statuses follow those of
 where that makes sense.
 .TP
 .B 0
-All tests passed.
+No test failed: every test passed or was skipped.
 .TP
 .B 1
 At least one test failed, a
@@ -451,6 +522,11 @@ and
 The directory from which
 .B cmdspecs
 was launched.
+.TP
+.B CMDSPECS_SKIP
+The file to which a script writes why it skips the test; see
+.BR "Skipping tests" .
+It does not exist when the script starts.
 .PP
 .B cmdspecs
 itself reads

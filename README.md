@@ -110,9 +110,11 @@ FAILED unique - stdout diff:
 
 Besides `.stdin` and
 `.stdout`, a test can check `.stderr` and the exit status (`.exit`),
-and have `.setup` and `.teardown` scripts. The manual page
-(`man -l cmdspecs.1`) describes all of them, plus the options for
-running selected tests, timeouts and colored output.
+and have `.setup` and `.teardown` scripts. A test which can't run on
+the system, for example because a tool it needs is missing, can skip
+itself by writing the reason to the file named by `$CMDSPECS_SKIP`.
+The manual page (`man -l cmdspecs.1`) describes all of them, plus the
+options for running selected tests, timeouts and colored output.
 
 ## Requirements
 

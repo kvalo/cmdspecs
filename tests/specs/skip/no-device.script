@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Kalle Valo
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Not run, as no-device.setup skips the test. It would fail.
+
+echo "no-device.script runs"
+exit 1
