@@ -24,7 +24,7 @@ import time
 import traceback
 
 
-VERSION = '0.36.0'
+VERSION = '0.36.0+git'
 
 
 def version_string():
