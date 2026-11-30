@@ -210,8 +210,8 @@ To run it, install these tools first. They are only needed for
 `pip install .[lint]` installs flake8, shellcheck and reuse. mdl is
 a Ruby gem (`gem install mdl`).
 
-GitHub Actions runs the tests for every push on Linux (x86-64, arm64
-and Alpine), on every supported Python version, and on macOS,
+GitHub Actions runs the tests for every push on Linux (x86-64, arm64,
+Alpine and Debian), on every supported Python version, and on macOS,
 Windows, FreeBSD, OpenBSD and NetBSD. It runs `./lint` on Linux.
 Linux, macOS, the BSDs and Windows measure the coverage, and a CI job
 combines the results. That job fails unless the tests together run

@@ -82,6 +82,31 @@ jobs:
       - name: Run tests
         run: ./check
 
+  # Debian's own Python and pytest, on the stable and oldstable
+  # releases. Only run the tests, like on Alpine.
+  test-debian:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [bookworm, trixie]
+    container:
+      image: debian:${{ matrix.release }}
+      # Without an init process as PID 1, killed processes stay zombies
+      # and the tests think they are still running.
+      options: --init
+    steps:
+      - name: Install pytest
+        # Without git and ca-certificates, checkout downloads a tarball
+        # instead of cloning.
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git ca-certificates python3 python3-pytest
+      - uses: actions/checkout@v7
+      - name: Run tests
+        run: ./check
+
   test-python:
     runs-on: ubuntu-latest
     strategy:

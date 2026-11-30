@@ -86,15 +86,15 @@ like `v0.34.0`.
   code shows as missed on other systems.
 - Coverage on every system: on every run of `ci.yml`, Ubuntu, macOS,
   the BSDs and Windows (Git Bash) run `./coverage --data-file`
-  instead of `./check`. `test-python`, `test-arm`, `test-alpine` and
-  the PowerShell run stay as they are, so the tests also run without
-  the measurement. The `coverage` job combines the data, and its
-  report, in the log and in the summary of the job, lists the lines
-  which no system ran. The job fails if the combined coverage, lines
-  and branches, is below 100%, so new code needs a test on at least
-  one system. Restructure code which no test can reach rather than
-  excluding it. `COVERAGE_PIP` pins the versions of pytest-cov and
-  coverage for every job.
+  instead of `./check`. `test-python`, `test-arm`, `test-alpine`,
+  `test-debian` and the PowerShell run stay as they are, so the tests
+  also run without the measurement. The `coverage` job combines the
+  data, and its report, in the log and in the summary of the job,
+  lists the lines which no system ran. The job fails if the combined
+  coverage, lines and branches, is below 100%, so new code needs a
+  test on at least one system. Restructure code which no test can
+  reach rather than excluding it. `COVERAGE_PIP` pins the versions of
+  pytest-cov and coverage for every job.
 - `tests/test_cmdspecs.py` has the unit tests. `tests/test_specs.py`
   runs the `cmdspecs` script as a subprocess on each spec dir in
   `tests/specs/`. It copies each dir to `tmp_path` first so the repo
@@ -125,11 +125,11 @@ like `v0.34.0`.
   files. You can run a spec by hand, e.g.
   `./cmdspecs tests/specs/echo`.
 - CI also runs the tests on Python 3.10 to the newest release, and
-  on Linux arm64, Alpine, macOS, Windows, FreeBSD, OpenBSD and
-  NetBSD, where there is no way to try them locally.
-  Don't use syntax newer than Python 3.10. `.gitattributes` checks
-  out all text files with LF, also on Windows, so that the specs
-  match. Keep new tests portable: run cmdspecs with
+  on Linux arm64, Alpine, Debian bookworm and trixie, macOS, Windows,
+  FreeBSD, OpenBSD and NetBSD, where there is no way to try them
+  locally. Don't use syntax newer than Python 3.10. `.gitattributes`
+  checks out all text files with LF, also on Windows, so that the
+  specs match. Keep new tests portable: run cmdspecs with
   `sys.executable`, write the files of a test dir with
   `newline='\n'`, and expect the paths in cmdspecs output with
   `native()` from `tests/test_specs.py`. Skip a test which can't work
